@@ -522,6 +522,7 @@
         <span id="liveClock">--:--:-- WIB</span>
       </div>
       <h1 class="title" id="pageTitle">Presensi Masuk</h1>
+      <div id="dinasContextPill" style="display: none; margin-top: 4px; padding: 4px 12px; border-radius: 9999px; background: #e0f2fe; color: #0369a1; font-size: 11px; font-weight: 700; letter-spacing: 0.2px; max-width: 90%; text-align: center;"></div>
     </div>
 
     <!-- Group 3: Langkah 1, 2, 3 (Instruksi Rapat & Rapi) -->
@@ -600,10 +601,10 @@
 
     <!-- Info Konfirmasi Otomatis & Tombol Buka WhatsApp -->
     <div id="waActionBox" style="display: none; margin-top: 14px; text-align: center;">
-      <p style="font-size: 11px; color: #64748b; margin: 0 0 10px 0; line-height: 1.45;">
-        Presensi tersimpan resmi di SAPA. Bukti tanda terima otomatis dikirim ke WhatsApp kamu yaa.
+      <p id="waActionMsg" style="font-size: 11px; color: #64748b; margin: 0 0 10px 0; line-height: 1.45;">
+        Presensi tersimpan resmi di SAPA. Bukti tanda terima otomatis dikirim ke WhatsApp.
       </p>
-      <a id="waDirectLink" href="https://wa.me/6282283432739" target="_blank" style="display: inline-flex; align-items: center; justify-content: center; width: 100%; height: 40px; background: #16a34a; border: none; color: #ffffff; font-family: 'Manrope', sans-serif; font-weight: 700; font-size: 13px; border-radius: 9999px; text-decoration: none; cursor: pointer; transition: all 0.15s ease; box-shadow: 0 4px 12px -2px rgba(22, 163, 74, 0.25);">
+      <a id="waDirectLink" href="https://wa.me/6289662810009" target="_blank" style="display: inline-flex; align-items: center; justify-content: center; width: 100%; height: 40px; background: #16a34a; border: none; color: #ffffff; font-family: 'Manrope', sans-serif; font-weight: 700; font-size: 13px; border-radius: 9999px; text-decoration: none; cursor: pointer; transition: all 0.15s ease; box-shadow: 0 4px 12px -2px rgba(22, 163, 74, 0.25);">
         Buka WhatsApp
       </a>
     </div>
@@ -623,7 +624,7 @@
   // =========================================================================
   const SUPABASE_URL = "https://jkwyaqnzgopludvsykma.supabase.co";
   const SUPABASE_ANON_KEY = "sb_publishable_LX0mUofEU0QMP05zip3W9A_3l2yChrp";
-  const OFFICIAL_BOT_PHONE = "6282283432739";
+  const OFFICIAL_BOT_PHONE = "6289662810009";
 
   function getOrCreateDeviceId() {
     let deviceId = localStorage.getItem('sapa_device_fingerprint');
@@ -639,6 +640,26 @@
   const urlParams = new URLSearchParams(window.location.search);
   const token = urlParams.get('t') || urlParams.get('token') || urlParams.get('u') || urlParams.get('user');
   const forcedType = (urlParams.get('type') || urlParams.get('scan') || urlParams.get('scan_type') || '').toLowerCase();
+  const flowMode = (urlParams.get('flow') || '').toLowerCase();
+  const siteParam = (urlParams.get('site') || '').trim();
+  const isMandahQuery = (
+    urlParams.get('mandah') === '1'
+    || urlParams.get('dinas') === '1'
+    || Boolean(siteParam)
+    || urlParams.get('purpose') === 'mandah'
+    || urlParams.get('purpose') === 'dinas'
+    || flowMode === 'dinas_draft'
+  );
+
+  (function initContextPill() {
+    const pill = document.getElementById('dinasContextPill');
+    if (pill && isMandahQuery) {
+      pill.textContent = siteParam
+        ? `Penugasan Lapangan • ${siteParam}`
+        : 'Penugasan Luar / Mandah';
+      pill.style.display = 'inline-block';
+    }
+  })();
 
   let currentScanType = (forcedType === 'in' || forcedType === 'out') ? forcedType : 'in';
   let isSubmitting = false;
@@ -1042,17 +1063,22 @@
         const lng = pos.coords.longitude;
         const acc = pos.coords.accuracy;
 
-        // 1. Ambil snapshot selfie kamera & unggah ke Supabase Storage (Free Tier)
+        // 1. Ambil snapshot selfie kamera & unggah ke Supabase Storage (WAJIB BERHASIL)
         let photoUrl = null;
         try {
           btnText.innerHTML = '<span class="spinner" style="margin-right: 8px;"></span> Mengambil Foto...';
-          const photoBlob = await captureLivePhotoBlob(lat, lng, acc);
-          
+          let photoBlob = await captureLivePhotoBlob(lat, lng, acc);
+          if (!photoBlob) {
+            await initCamera();
+            await new Promise((r) => setTimeout(r, 450));
+            photoBlob = await captureLivePhotoBlob(lat, lng, acc);
+          }
+
           if (!photoBlob) {
             isSubmitting = false;
             btn.disabled = false;
             btnText.textContent = 'Kirim Presensi';
-            showError('Kamera belum aktif atau akses belum diizinkan. Silakan aktifkan kamera ponsel Anda lalu coba lagi.');
+            showError('Kamera selfie belum aktif atau akses belum diizinkan. Foto selfie langsung wajib dilampirkan untuk mengirim presensi.');
             return;
           }
 
@@ -1067,11 +1093,31 @@
             },
             body: photoBlob
           });
-          if (uploadRes.ok) {
-            photoUrl = `${SUPABASE_URL}/storage/v1/object/public/geotag_photos/${photoFileName}`;
+          if (!uploadRes.ok) {
+            const errTxt = await uploadRes.text().catch(() => '');
+            console.warn('Upload photo failed:', uploadRes.status, errTxt);
+            isSubmitting = false;
+            btn.disabled = false;
+            btnText.textContent = 'Kirim Presensi';
+            showError(`Gagal mengunggah bukti foto selfie (${uploadRes.status}). Pastikan koneksi internet stabil lalu coba lagi.`);
+            return;
           }
+          photoUrl = `${SUPABASE_URL}/storage/v1/object/public/geotag_photos/${photoFileName}`;
         } catch (ePhoto) {
-          console.warn("Upload photo warning:", ePhoto);
+          console.warn("Upload photo exception:", ePhoto);
+          isSubmitting = false;
+          btn.disabled = false;
+          btnText.textContent = 'Kirim Presensi';
+          showError('Gagal memproses atau mengunggah bukti foto selfie. Pastikan koneksi internet & izin kamera aktif lalu coba lagi.');
+          return;
+        }
+
+        if (!photoUrl) {
+          isSubmitting = false;
+          btn.disabled = false;
+          btnText.textContent = 'Kirim Presensi';
+          showError('Bukti foto selfie wajib terunggah sebelum presensi disimpan.');
+          return;
         }
 
         btnText.innerHTML = '<span class="spinner" style="margin-right: 8px;"></span> Menyimpan Presensi...';
@@ -1224,9 +1270,12 @@
 
     const geoRow = document.getElementById('resGeofenceRow');
     const geoEl = document.getElementById('resGeofence');
-    const isMandahParam = (urlParams.get('mandah') === '1' || urlParams.get('dinas') === '1' || Boolean(urlParams.get('site')) || urlParams.get('purpose') === 'mandah' || urlParams.get('purpose') === 'dinas');
-    if (data.is_mandah || isMandahParam) {
-      if (geoEl) geoEl.textContent = 'Penugasan Lapangan / Mandah (Lokasi Valid)';
+    if (data.is_mandah || isMandahQuery) {
+      if (geoEl) {
+        geoEl.textContent = siteParam
+          ? `Penugasan (${siteParam}) • GPS & Foto Valid`
+          : 'Penugasan Lapangan / Mandah • GPS & Foto Valid';
+      }
     } else if (data.is_in_geofence !== undefined) {
       const dMeters = Math.round(data.distance_m || 0);
       const bName = data.base_name || 'Base';
@@ -1237,7 +1286,7 @@
         if (geoEl) geoEl.textContent = dText + ' dari ' + bName;
       }
     } else {
-      if (geoEl) geoEl.textContent = 'Terverifikasi GPS';
+      if (geoEl) geoEl.textContent = 'Terverifikasi GPS & Foto';
     }
 
     // Nomor WhatsApp Bot SAPA Resmi
@@ -1252,9 +1301,24 @@
       const serverBot = String(data.whatsapp_bot_phone || data.bot_phone).replace(/[^\d]/g, '');
       if (serverBot) botPhone = serverBot;
     }
+    const waActionMsgEl = document.getElementById('waActionMsg');
     const waLinkEl = document.getElementById('waDirectLink');
-    if (waLinkEl) {
-      waLinkEl.href = 'https://wa.me/' + botPhone;
+    if (flowMode === 'dinas_draft') {
+      if (waActionMsgEl) {
+        waActionMsgEl.textContent = 'Lokasi GPS & foto selfie tersimpan. Ketuk tombol di bawah untuk kembali ke WhatsApp dan menyelesaikan pengajuan dinas.';
+      }
+      if (waLinkEl) {
+        waLinkEl.href = 'https://wa.me/' + botPhone + '?text=' + encodeURIComponent('Sudah geotag');
+        waLinkEl.textContent = 'Lanjutkan di WhatsApp';
+      }
+    } else {
+      if (waActionMsgEl) {
+        waActionMsgEl.textContent = 'Presensi tersimpan resmi di SAPA. Bukti tanda terima otomatis dikirim ke WhatsApp.';
+      }
+      if (waLinkEl) {
+        waLinkEl.href = 'https://wa.me/' + botPhone;
+        waLinkEl.textContent = 'Buka WhatsApp';
+      }
     }
 
     const actionBox = document.getElementById('waActionBox');
